@@ -147,6 +147,7 @@ public:
   std::unique_ptr<grpc::GenericClientAsyncReaderWriter>
   PrepareCall(grpc::ClientContext* context, const grpc::string& method,
               grpc::CompletionQueue* cq) override {
+    ENVOY_LOG_MISC(error, "!!! GoogleGenericStub::PrepareCall");
     return stub_.PrepareCall(context, method, cq);
   }
 
@@ -198,6 +199,7 @@ private:
   // This is shared with child streams, so that they can cleanup independent of
   // the client if it gets destructed. The streams need to wait for their tags
   // to drain from the CQ.
+  std::shared_ptr<grpc::Channel> channel_;
   GoogleStubSharedPtr stub_;
   std::list<GoogleAsyncStreamImplPtr> active_streams_;
   const std::string stat_prefix_;

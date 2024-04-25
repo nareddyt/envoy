@@ -272,6 +272,7 @@ bool AsyncRequestImpl::onReceiveMessageRaw(Buffer::InstancePtr&& response) {
 void AsyncRequestImpl::onReceiveTrailingMetadata(Http::ResponseTrailerMapPtr&&) {}
 
 void AsyncRequestImpl::onRemoteClose(Grpc::Status::GrpcStatus status, const std::string& message) {
+  ENVOY_LOG_MISC(error, "!!! onRemoteClose");
   current_span_->setTag(Tracing::Tags::get().GrpcStatusCode, std::to_string(status));
 
   if (status != Grpc::Status::WellKnownGrpcStatus::Ok) {

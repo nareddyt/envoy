@@ -94,14 +94,18 @@ GoogleAsyncClientImpl::GoogleAsyncClientImpl(Event::Dispatcher& dispatcher,
   // smart enough to do connection pooling and reuse with identical channel args, so this should
   // have comparable overhead to what we are doing in Grpc::AsyncClientImpl, i.e. no expensive
   // new connection implied.
-  std::shared_ptr<grpc::Channel> channel = GoogleGrpcUtils::createChannel(config, api);
+  ENVOY_LOG_MISC(error, "!!! GoogleAsyncClientImpl constructor creating channel");
+  channel_ = GoogleGrpcUtils::createChannel(config, api);
   // Get state with try_to_connect = true to try connection at channel creation.
   // This is for initializing gRPC channel at channel creation. This GetState(true) is used to poke
   // the gRPC lb at channel creation, it doesn't have any effect no matter it succeeds or fails. But
   // it helps on initialization. Otherwise, the channel establishment still happens at the first
   // request, no matter when we create the channel.
-  channel->GetState(true);
-  stub_ = stub_factory.createStub(channel);
+  ENVOY_LOG_MISC(error, "!!! pause!");
+  grpc_connectivity_state state = channel_->GetState(true);
+  ENVOY_LOG_MISC(error, "!!! GoogleAsyncClientImpl channel state {}", state);
+
+  stub_ = stub_factory.createStub(channel_);
   scope_->counterFromStatName(stat_names.google_grpc_client_creation_).inc();
   // Initialize client stats.
   // TODO(jmarantz): Capture these names in async_client_manager_impl.cc and
@@ -144,12 +148,14 @@ RawAsyncStream* GoogleAsyncClientImpl::startRaw(absl::string_view service_full_n
                                                 absl::string_view method_name,
                                                 RawAsyncStreamCallbacks& callbacks,
                                                 const Http::AsyncClient::StreamOptions& options) {
+  ENVOY_LOG_MISC(error, "!!! startRaw");
   ASSERT(isThreadSafe());
   auto grpc_stream = std::make_unique<GoogleAsyncStreamImpl>(*this, service_full_name, method_name,
                                                              callbacks, options);
 
   grpc_stream->initialize(false);
   if (grpc_stream->callFailed()) {
+    ENVOY_LOG_MISC(error, "!!! call failed in startRaw");
     return nullptr;
   }
 
@@ -197,13 +203,22 @@ void GoogleAsyncStreamImpl::initialize(bool /*buffer_body_for_retry*/) {
     return Http::HeaderMap::Iterate::Continue;
   });
   // Invoke stub call.
+  grpc_connectivity_state state1 = parent_.channel_->GetState(false);
+  ENVOY_LOG_MISC(error, "!!! initialize channel state1 {}", state1);
+  ENVOY_LOG_MISC(error, "!!! debugging from context: {}", ctxt_.debug_error_string());
   rw_ = parent_.stub_->PrepareCall(&ctxt_, "/" + service_full_name_ + "/" + method_name_,
                                    &parent_.tls_.completionQueue());
+  ENVOY_LOG_MISC(error, "checking rw_");
   if (rw_ == nullptr) {
+    ENVOY_LOG_MISC(error, "!!! rw_ is nullptr!");
+    ENVOY_LOG_MISC(error, "!!! debugging from context: {}", ctxt_.debug_error_string());
     notifyRemoteClose(Status::WellKnownGrpcStatus::Unavailable, nullptr, EMPTY_STRING);
     call_failed_ = true;
     return;
   }
+  grpc_connectivity_state state2 = parent_.channel_->GetState(false);
+  ENVOY_LOG_MISC(error, "!!! initialize channel state2 {}", state2);
+  ENVOY_LOG_MISC(error, "!!! debugging from context: {}", ctxt_.debug_error_string());
   parent_.tls_.registerStream(this);
   rw_->StartCall(&init_tag_);
   ++inflight_tags_;
@@ -212,6 +227,8 @@ void GoogleAsyncStreamImpl::initialize(bool /*buffer_body_for_retry*/) {
 void GoogleAsyncStreamImpl::notifyRemoteClose(Status::GrpcStatus grpc_status,
                                               Http::ResponseTrailerMapPtr trailing_metadata,
                                               const std::string& message) {
+  ENVOY_LOG_MISC(error, "!!! notifyRemoteClose called!");
+  ENVOY_LOG_MISC(error, "!!! debugging from context: {}", ctxt_.debug_error_string());
   if (grpc_status > Status::WellKnownGrpcStatus::MaximumKnown || grpc_status < 0) {
     ENVOY_LOG(error, "notifyRemoteClose invalid gRPC status code {}", grpc_status);
     // Set the grpc_status as InvalidCode but increment the Unknown stream to avoid out-of-range
@@ -229,7 +246,8 @@ void GoogleAsyncStreamImpl::notifyRemoteClose(Status::GrpcStatus grpc_status,
 
 void GoogleAsyncStreamImpl::sendMessageRaw(Buffer::InstancePtr&& request, bool end_stream) {
   write_pending_queue_.emplace(std::move(request), end_stream);
-  ENVOY_LOG(trace, "Queued message to write ({} bytes)",
+  ENVOY_LOG_MISC(error, "!!! sendMessageRaw");
+  ENVOY_LOG(error, "Queued message to write ({} bytes)",
             write_pending_queue_.back().buf_.value().Length());
   bytes_in_write_pending_queue_ += write_pending_queue_.back().buf_.value().Length();
   writeQueued();
@@ -237,6 +255,7 @@ void GoogleAsyncStreamImpl::sendMessageRaw(Buffer::InstancePtr&& request, bool e
 
 void GoogleAsyncStreamImpl::closeStream() {
   // Empty EOS write queued.
+  ENVOY_LOG_MISC(error, "!!! closeStream");
   write_pending_queue_.emplace();
   writeQueued();
 }
@@ -256,20 +275,24 @@ void GoogleAsyncStreamImpl::resetStream() {
 void GoogleAsyncStreamImpl::writeQueued() {
   if (!call_initialized_ || finish_pending_ || write_pending_ || write_pending_queue_.empty() ||
       draining_cq_) {
+    ENVOY_LOG_MISC(error, "!!! writeQueued return early");
     return;
   }
   write_pending_ = true;
   const PendingMessage& msg = write_pending_queue_.front();
 
   if (!msg.buf_) {
+    ENVOY_LOG_MISC(error, "!!! writeQueued no buffer");
     ASSERT(msg.end_stream_);
     rw_->WritesDone(&write_last_tag_);
     ++inflight_tags_;
   } else if (msg.end_stream_) {
+    ENVOY_LOG_MISC(error, "!!! writeQueued end stream");
     grpc::WriteOptions write_options;
     rw_->WriteLast(msg.buf_.value(), write_options, &write_last_tag_);
     ++inflight_tags_;
   } else {
+    ENVOY_LOG_MISC(error, "!!! writeQueued write");
     rw_->Write(msg.buf_.value(), &write_tag_);
     ++inflight_tags_;
   }
@@ -299,6 +322,9 @@ void GoogleAsyncStreamImpl::onCompletedOps() {
 
 void GoogleAsyncStreamImpl::handleOpCompletion(GoogleAsyncTag::Operation op, bool ok) {
   ENVOY_LOG(trace, "handleOpCompletion op={} ok={} inflight={}", op, ok, inflight_tags_);
+  grpc_connectivity_state state1 = parent_.channel_->GetState(false);
+  ENVOY_LOG_MISC(error, "!!! handleOpCompletion channel state {}", state1);
+
   ASSERT(inflight_tags_ > 0);
   --inflight_tags_;
   if (draining_cq_) {
@@ -310,13 +336,19 @@ void GoogleAsyncStreamImpl::handleOpCompletion(GoogleAsyncTag::Operation op, boo
   }
   // Consider failure cases first.
   if (!ok) {
+    ENVOY_LOG_MISC(error, "!!! not ok in handleOpCompletion");
     // Early fails can be just treated as Internal.
     if (op == GoogleAsyncTag::Operation::Init ||
         op == GoogleAsyncTag::Operation::ReadInitialMetadata) {
+      ENVOY_LOG_MISC(error, "!!! notify remote close in handleOpCompletion");
+      ENVOY_LOG_MISC(error, "!!! status code {}, error {}", status_.error_code(),
+                     status_.error_message());
+      ENVOY_LOG_MISC(error, "!!! ctx debug details: {}", ctxt_.debug_error_string());
       notifyRemoteClose(Status::WellKnownGrpcStatus::Internal, nullptr, EMPTY_STRING);
       resetStream();
       return;
     }
+    ENVOY_LOG_MISC(error, "!!! some other op failed...");
     // Remote server has closed, we can pick up some meaningful status.
     // TODO(htuch): We're assuming here that a failed Write/WriteLast operation will result in
     // stream termination, and pick up on the failed Read here. Confirm that this assumption is
@@ -451,8 +483,10 @@ GoogleAsyncRequestImpl::GoogleAsyncRequestImpl(
 void GoogleAsyncRequestImpl::initialize(bool buffer_body_for_retry) {
   GoogleAsyncStreamImpl::initialize(buffer_body_for_retry);
   if (callFailed()) {
+    ENVOY_LOG_MISC(error, "!!! GoogleAsyncRequestImpl call failed");
     return;
   }
+  ENVOY_LOG_MISC(error, "!!! GoogleAsyncStreamImpl init done, starting GoogleAsyncRequestImpl");
   sendMessageRaw(std::move(request_), true);
 }
 
