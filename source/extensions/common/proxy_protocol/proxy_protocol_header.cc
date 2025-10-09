@@ -131,9 +131,10 @@ bool generateV2Header(const Network::ProxyProtocolData& proxy_proto_data, Buffer
       continue;
     }
     if (seen_types.contains(tlv.type)) {
-      // Skip any duplicate TLVs from being added to the combined TLV vector.
-      ENVOY_LOG_EVERY_POW_2_MISC(info, "Skipping duplicate TLV type {}", tlv.type);
-      continue;
+      // TRAFFIC DP v1.34.7-patch.1
+      // DO NOT Skip any duplicate TLVs from being added to the combined TLV vector.
+      ENVOY_LOG_EVERY_POW_2_MISC(info, "Detected duplicate TLV type {}, but NOT skipping it as part of v1.34.7-patch.1", tlv.type);
+      // continue;
     }
     seen_types.insert(tlv.type);
     combined_tlv_vector.emplace_back(tlv);
