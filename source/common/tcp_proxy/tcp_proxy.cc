@@ -1004,7 +1004,7 @@ void Filter::onUpstreamConnection() {
 
   // If we have received any data before upstream connection is established, send it to
   // the upstream connection.
-  if (early_data_buffer_.length() > 0) {
+  if (early_data_buffer_.length() > 0 || early_data_end_stream_) {
     // Early data should only happen when receive_before_connect is enabled.
     ASSERT(receive_before_connect_);
 
